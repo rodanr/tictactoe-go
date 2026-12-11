@@ -3,6 +3,8 @@ package server_test
 import (
 	"log/slog"
 	"net"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,12 +56,36 @@ func TestTurnTimeout(t *testing.T) {
 	}
 }
 
+func TestConcurrentGames(t *testing.T) {
+	const games = 50
+	srv, addr := startServer(t, server.Config{MaxConnections: 200})
+
+	var wg sync.WaitGroup
+	for range games * 2 {
+		wg.Go(func() {
+			if err := runBotClient(addr); err != nil {
+				t.Errorf("bot failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.Stats().GamesTotal == games {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Errorf("GamesTotal = %d, want %d", srv.Stats().GamesTotal, games)
+}
+
 type client struct {
 	conn net.Conn
 	r    *protocol.Reader
 }
 
-func startGame(t *testing.T, cfg server.Config) (x, o *client) {
+func startServer(t *testing.T, cfg server.Config) (*server.Server, string) {
 	t.Helper()
 	cfg.Logger = slog.New(slog.DiscardHandler)
 
@@ -67,16 +93,23 @@ func startGame(t *testing.T, cfg server.Config) (x, o *client) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	srv := server.New(cfg)
 	done := make(chan error, 1)
-	go func() { done <- server.New(cfg).Serve(t.Context(), ln) }()
+	go func() { done <- srv.Serve(t.Context(), ln) }()
 	t.Cleanup(func() {
 		if err := <-done; err != nil {
 			t.Errorf("Serve() = %v", err)
 		}
 	})
+	return srv, ln.Addr().String()
+}
 
-	a := dial(t, ln.Addr().String(), "alice")
-	b := dial(t, ln.Addr().String(), "bob")
+func startGame(t *testing.T, cfg server.Config) (x, o *client) {
+	t.Helper()
+	_, addr := startServer(t, cfg)
+
+	a := dial(t, addr, "alice")
+	b := dial(t, addr, "bob")
 	startA, startB := a.read(t), b.read(t)
 	switch {
 	case startA.Mark == "X" && startB.Mark == "O":
@@ -87,6 +120,46 @@ func startGame(t *testing.T, cfg server.Config) (x, o *client) {
 		t.Fatalf("unexpected start marks: %q, %q", startA.Mark, startB.Mark)
 		return nil, nil
 	}
+}
+
+func runBotClient(addr string) error {
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	if err := protocol.Write(conn, protocol.Message{Type: protocol.TypeJoin}); err != nil {
+		return err
+	}
+
+	r := protocol.NewReader(conn)
+	if _, err := r.Read(); err != nil {
+		return err
+	}
+	msg, err := r.Read()
+	if err != nil {
+		return err
+	}
+	myMark := msg.Mark
+
+	for msg.Type != protocol.TypeEnd {
+		if msg.Turn == myMark {
+			move := protocol.Message{
+				Type: protocol.TypeMove,
+				Cell: slices.Index(msg.Board, "") + 1,
+			}
+			if err := protocol.Write(conn, move); err != nil {
+				return err
+			}
+		}
+		msg, err = r.Read()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dial(t *testing.T, addr, name string) *client {
