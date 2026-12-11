@@ -118,7 +118,7 @@ func (s *Server) Stats() Stats {
 	return s.counters.snapshot()
 }
 
-func (s *Server) AdminHandler() http.Handler {
+func (s *Server) HealthHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if s.draining.Load() {
@@ -150,7 +150,11 @@ func (s *Server) handle(ctx context.Context, c *connection) {
 		return
 	}
 
-	if sess := s.lobby.join(c); sess != nil {
+	sess, accepted := s.lobby.join(c)
+	if !accepted {
+		return
+	}
+	if sess != nil {
 		s.wg.Go(func() {
 			sess.run(ctx)
 		})
@@ -163,15 +167,18 @@ func (s *Server) handle(ctx context.Context, c *connection) {
 	}
 }
 
-func (s *Server) readJoin(ctx context.Context, c *connection) (string, bool) {
+func (s *Server) readJoin(ctx context.Context, c *connection) (name string, ok bool) {
 	stopJoin := context.AfterFunc(ctx, c.close)
 	defer stopJoin()
 
 	_ = c.nc.SetReadDeadline(time.Now().Add(s.cfg.JoinTimeout))
 	msg, err := c.r.Read()
 	if err != nil {
-		if errors.Is(err, protocol.ErrMalformed) {
+		switch {
+		case errors.Is(err, protocol.ErrMalformed):
 			_ = c.sendError(protocol.CodeBadMessage, "malformed message")
+		case errors.Is(err, protocol.ErrLineTooLong):
+			_ = c.sendError(protocol.CodeBadMessage, "message too long")
 		}
 		return "", false
 	}
@@ -187,9 +194,12 @@ func (s *Server) readLoop(c *connection) {
 	for {
 		msg, err := c.r.Read()
 		if err != nil {
-			if errors.Is(err, protocol.ErrMalformed) {
+			switch {
+			case errors.Is(err, protocol.ErrMalformed):
 				_ = c.sendError(protocol.CodeBadMessage, "malformed message")
 				continue
+			case errors.Is(err, protocol.ErrLineTooLong):
+				_ = c.sendError(protocol.CodeBadMessage, "message too long")
 			}
 			return
 		}

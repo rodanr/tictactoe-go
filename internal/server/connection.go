@@ -9,6 +9,8 @@ import (
 	"github.com/rodanr/tictactoe-go/internal/protocol"
 )
 
+const closeWriteReadGrace = 2 * time.Second
+
 type connection struct {
 	id           uint64
 	name         string
@@ -51,9 +53,8 @@ func (c *connection) closeWrite() {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 
-	if cw, ok := c.nc.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-		_ = c.nc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if cw, ok := c.nc.(interface{ CloseWrite() error }); ok && cw.CloseWrite() == nil {
+		_ = c.nc.SetReadDeadline(time.Now().Add(closeWriteReadGrace))
 		return
 	}
 	c.close()

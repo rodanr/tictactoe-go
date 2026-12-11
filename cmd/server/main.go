@@ -32,6 +32,12 @@ func run() error {
 	logJSON := flag.Bool("log-json", false, "log in JSON format")
 	logLevel := flag.String("log-level", "info", "log level (debug, info, warn, error)")
 	flag.Parse()
+	if *maxConnections <= 0 {
+		return errors.New("max-connections must be positive")
+	}
+	if *turnTimeout <= 0 {
+		return errors.New("turn-timeout must be positive")
+	}
 
 	log, err := newLogger(*logJSON, *logLevel)
 	if err != nil {
@@ -71,9 +77,9 @@ func run() error {
 	return srv.Serve(ctx, ln)
 }
 
-func startAdmin(addr string, srv *server.Server, log *slog.Logger) (func(), error) {
+func startAdmin(addr string, srv *server.Server, log *slog.Logger) (shutdown func(), err error) {
 	mux := http.NewServeMux()
-	mux.Handle("/healthz", srv.AdminHandler())
+	mux.Handle("/healthz", srv.HealthHandler())
 	mux.Handle("/debug/vars", expvar.Handler())
 
 	ln, err := net.Listen("tcp", addr)

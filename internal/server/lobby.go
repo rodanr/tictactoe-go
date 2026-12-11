@@ -40,19 +40,18 @@ func newLobby(turnTimeout time.Duration, c *counters, log *slog.Logger) *lobby {
 	}
 }
 
-func (l *lobby) join(c *connection) *session {
+func (l *lobby) join(c *connection) (sess *session, accepted bool) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
 		_ = c.send(shutdownMsg)
-		c.closeWrite()
-		return nil
+		return nil, false
 	}
 	if l.waiting == nil {
 		l.waiting = c
 		l.counters.playersWaiting.Store(1)
 		l.mu.Unlock()
-		return nil
+		return nil, true
 	}
 
 	x := l.waiting
@@ -60,12 +59,12 @@ func (l *lobby) join(c *connection) *session {
 	l.counters.playersWaiting.Store(0)
 	l.nextGame++
 
-	sess := newSession(l.nextGame, x, c, l.turnTimeout, l.counters, l.log)
+	sess = newSession(l.nextGame, x, c, l.turnTimeout, l.counters, l.log)
 	l.seats[x] = seat{sess: sess, mark: game.X}
 	l.seats[c] = seat{sess: sess, mark: game.O}
 	l.counters.gamesActive.Add(1)
 	l.mu.Unlock()
-	return sess
+	return sess, true
 }
 
 func (l *lobby) seat(c *connection) (*session, game.Mark) {
